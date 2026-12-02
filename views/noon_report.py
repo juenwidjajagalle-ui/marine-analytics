@@ -81,32 +81,6 @@ ui.foot(f"Total ME consumption = ΣME_MFO_CONS + ΣME_MDO_CONS over {len(df):,} 
         f"{ui.fmt_num(tot_mfo)} + {ui.fmt_num(tot_mdo)} MT. Missing values are not imputed.")
 st.write("")
 
-# --------------------------------------------- selected report: thermal & env --
-ordered = df.sort_values("REPORT_DATE", ascending=False)
-labels = {r.Noon_Report_Key: f"{r.REPORT_DATE:%Y-%m-%d %H:%M} · {r.Voyage_Label}"
-          + (" · ⚠ ANOMALY" if r.Anomaly_Status == "ANOMALY" else "")
-          for r in ordered.itertuples()}
-if st.session_state.get("nr_selected") not in labels:
-    st.session_state.pop("nr_selected", None)
-sel_key = st.selectbox("Selected report", list(labels.keys()), format_func=labels.get, key="nr_selected")
-rep = ordered[ordered["Noon_Report_Key"] == sel_key].iloc[0]
-cyl = data.cylinder_for_report(sel_key)
-statuses = (cyl.set_index("Cylinder_No")["ANOMALY_STATUS"].reindex(range(1, 9)).fillna("").tolist()
-            if len(cyl) else None)
-
-# t1, t2 = st.columns([1.55, 1])
-# with t1, st.container(border=True):
-#     egt_vals = [rep[c] for c in EGT_COLS]
-#     n_ok = sum(pd.notna(v) for v in egt_vals)
-#     ui.card_title("Main engine thermal condition",
-#                   f"{rep['REPORT_DATE']:%d %b %Y} · {rep['Voyage_Label']}", badge="EXH_TEMP_CYL1–8 · °C")
-#     ui.cylinder_tiles(egt_vals, statuses)
-#     ui.foot(f"Reported exhaust gas temperatures · {n_ok} of 8 cylinders valid · median "
-#             f"{ui.fmt_num(rep['MEDIAN_EGT'], 1)} °C · report status: {ui.txt(rep['Anomaly_Status'])}")
-# with t2, st.container(border=True):
-#     ui.card_title("Environmental conditions", f"{rep['REPORT_DATE']:%d %b %Y} · selected report")
-#     ui.env_tiles(rep["WIND_DIRECTION"], rep["FORCE"], rep["AIR_TEMPERATURE"], rep["SEA_TEMPERATURE"])
-# st.write("")
 
 # ------------------------------------------------------- environmental trend --
 # Memakai `df` yang sama (1 query per filter, sudah di-cache) - tidak ada query tambahan per chart.
@@ -166,9 +140,9 @@ with st.container(border=True):
     n_pos = len(charts.valid_positions(df))
     ui.card_title("Vessel positions & track",
                   f"{'Track per vessel' if multi else 'Vessel track'} from noon report LATITUDE / LONGITUDE · "
-                  "red = thermal anomaly · navy = selected report",
+                  "red = thermal anomaly",
                   badge=f"{n_pos:,} POSITIONS")
-    fig_map = charts.vessel_map(df, selected_key=sel_key, speed_col=data.speed_col())
+    fig_map = charts.vessel_map(df, speed_col=data.speed_col())
     if fig_map is None:
         st.caption("No valid positions (LATITUDE / LONGITUDE) in the selected reports.")
     else:
