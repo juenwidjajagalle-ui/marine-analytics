@@ -69,16 +69,13 @@ st.write("")
 # ------------------------------------------------------------------- chart --
 with st.container(border=True):
     ui.card_title("Main engine fuel consumption · history and forecast",
-                  "Monthly average per valid noon report · dashed = forecast · dotted = model fit")
+                  "Monthly average per valid noon report · dashed = forecast")
     fig = go.Figure()
     h = res.history
     fig.add_trace(go.Scatter(x=h["period"], y=h["value"], name="Actual", mode="lines+markers",
                              line=dict(color=theme.PRIMARY, width=2), marker=dict(size=5),
                              customdata=h["reports"],
                              hovertemplate="%{x|%b %Y}: %{y:.2f} MT<br>%{customdata} reports<extra>Actual</extra>"))
-    fig.add_trace(go.Scatter(x=list(res.fitted.index), y=res.fitted.values, name="Holt fit", mode="lines",
-                             line=dict(color=theme.PRIMARY_LIGHT, width=1.5, dash="dot"),
-                             hovertemplate="%{x|%b %Y}: %{y:.2f} MT<extra>Fit</extra>"))
     fx = [h["period"].iloc[-1], *res.forecast["period"]]
     fy = [h["value"].iloc[-1], *res.forecast["forecast"]]
     fig.add_trace(go.Scatter(x=fx, y=fy, name="Forecast", mode="lines+markers",
