@@ -113,6 +113,21 @@ def wind_rose_table(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     return table, excl
 
 
+def consumption_by_force(df: pd.DataFrame, max_cons: float) -> pd.DataFrame:
+    """Rata-rata konsumsi ME (MT per laporan) per kelas Beaufort — versi sederhana dari scatter.
+
+    Hanya laporan saat berlayar: RPM > 0, 0 < ME_TOTAL_CONS <= max_cons (salah input dibuang)
+    dan FORCE terisi. Return kolom: beaufort, avg_cons, median_cons, reports (urut kelas, kelas
+    tanpa laporan tetap ada dengan reports = 0 agar sumbu X selalu lengkap)."""
+    cons = pd.to_numeric(df["ME_TOTAL_CONS"], errors="coerce")
+    ok = (pd.to_numeric(df["RPM"], errors="coerce") > 0) & (cons > 0) & (cons <= max_cons)
+    d = pd.DataFrame({"beaufort": rose_class(df["FORCE"]), "cons": cons})[ok].dropna()
+    g = d.groupby("beaufort")["cons"].agg(avg_cons="mean", median_cons="median", reports="size")
+    out = g.reindex([c[0] for c in ROSE_CLASSES]).rename_axis("beaufort").reset_index()
+    out["reports"] = out["reports"].fillna(0).astype(int)
+    return out
+
+
 def daily_environment(df: pd.DataFrame, anomaly_value: str, multi: bool) -> pd.DataFrame:
     """Deret per REPORT_DATE untuk chart tren (suhu, FORCE, penanda anomali).
 

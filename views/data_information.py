@@ -13,6 +13,7 @@ from ui.filters import render_filter_bar
 from ui.layout import dataset_chip, require_warehouse
 
 PAGE = "Data Information"
+# Satuan setiap variabel numerik — ditampilkan di label kolom statistik
 UNITS = {
     "AVG_SPEED": "knots", "SPEED_OVER_GROUND": "knots", "RPM": "RPM", "SLIP": "%",
     "ME_MFO_CONS": "MT", "ME_MDO_CONS": "MT", "AE_MFO_CONS": "MT", "AE_MDO_CONS": "MT",
@@ -21,15 +22,15 @@ UNITS = {
     **{c: "°C" for c in schema.EGT_COLS},
     "ROB_MFO": "MT", "ROB_MDO": "MT", "ROB_FW": "MT", "DIST_OVER_GROUND": "nm", "DISTANCE_TO_GO": "nm",
 }
-DEFAULT_VARS = ["AVG_SPEED", "RPM", "ME_MFO_CONS", "ME_MDO_CONS"]
-NUMERIC_CHOICES = schema.NUMERIC_COLS + schema.TEXT_NUMERIC_COLS + ["MEDIAN_EGT"]
+DEFAULT_VARS = ["AVG_SPEED", "RPM", "ME_MFO_CONS", "ME_MDO_CONS"]              # variabel default yang ditampilkan saat halaman dibuka
+NUMERIC_CHOICES = schema.NUMERIC_COLS + schema.TEXT_NUMERIC_COLS + ["MEDIAN_EGT"]  # semua variabel yang bisa dipilih
 
 ui.topbar(PAGE)
-require_warehouse(PAGE)
+require_warehouse(PAGE)                                                          # cek DW siap
 ui.page_header("Data Information", "Descriptive overview of historical Noon Report data", dataset_chip())
 
 flt = render_filter_bar("Apply Filters")
-df = data.noon_reports(flt, all_columns=True)
+df = data.noon_reports(flt, all_columns=True)                                   # ambil semua kolom dari FACT_NOON_REPORT
 period = ui.fmt_date_range(flt.start, flt.end)
 ui.note(f"Data window · {period} · statistics from dw.FACT_NOON_REPORT after ETL cleaning")
 
@@ -40,8 +41,8 @@ if df.empty:
 
 # -------------------------------------------------------------- overview --
 ui.section("Dataset Overview")
-days_span = (flt.end - flt.start).days + 1 if flt.start and flt.end else 0
-days_with = df["REPORT_DATE"].dt.normalize().nunique()
+days_span = (flt.end - flt.start).days + 1 if flt.start and flt.end else 0    # total hari dalam rentang filter
+days_with = df["REPORT_DATE"].dt.normalize().nunique()                          # berapa hari yang punya ≥1 laporan
 voy = df["Voyage_Label"].dropna().unique().tolist()
 k1, k2, k3, k4 = st.columns(4)
 with k1:
@@ -53,6 +54,7 @@ with k3:
     ui.kpi("Vessels", f"{df['Vessel_Key'].nunique():,} vessels",
            ", ".join(df["VESSEL_NAME"].dropna().unique()[:2]))
 with k4:
+    # Date Coverage: berapa % hari dalam rentang punya laporan (100% = laporan setiap hari)
     ui.kpi("Date Coverage", f"{days_with:,} / {days_span:,} days",
            f"{days_with / max(days_span, 1) * 100:.1f}% of days have ≥ 1 report")
 st.write("")
@@ -66,12 +68,13 @@ with st.container(border=True):
                                label_visibility="collapsed", placeholder="Choose variables")
     zero_missing = h3.toggle("0 = missing", key="di_zero",
                              help="Treat zero values (e.g. ship in port / engine stopped) as missing.")
+    # zero_missing: aktifkan saat mau tahu kecepatan/RPM saat beroperasi (nol = di pelabuhan)
     stats = describe(df, variables, get_analytics_settings().valid_ranges, zero_missing)
     if stats.empty:
         st.caption("Choose at least one variable.")
     else:
         show = stats.assign(Variable=stats["Variable"].map(
-            lambda v: f"{v} ({UNITS[v]})" if v in UNITS else v))
+            lambda v: f"{v} ({UNITS[v]})" if v in UNITS else v))               # tambahkan satuan ke nama variabel
         st.dataframe(
             show[["Variable", "Mean", "Median", "Min", "Max", "Std", "N_Valid"]],
             hide_index=True, width="stretch",
@@ -94,9 +97,10 @@ if not stats.empty:
     with st.container(border=True):
         ui.card_title("Data Completeness",
                       f"Valid counts and missing percentages out of {len(df):,} selected records")
-        ui.completeness_grid(stats)
+        ui.completeness_grid(stats)                                             # bar progress per variabel
 st.write("")
 
+# tabel kelengkapan semua kolom di FACT_NOON_REPORT (expand untuk lihat)
 with st.expander("Completeness of every column in FACT_NOON_REPORT", icon=":material/table_view:"):
     cols = [c for c in schema.FACT_COLUMNS if c in df.columns and c not in ("ETL_LOADED_AT",)]
     comp = completeness_all(df, cols)
@@ -105,6 +109,7 @@ with st.expander("Completeness of every column in FACT_NOON_REPORT", icon=":mate
                  height=420, column_config={"Filled_Pct": st.column_config.ProgressColumn(
                      "Filled %", format="%.1f%%", min_value=0, max_value=100)})
 
+# relasi star schema (untuk referensi saat presentasi/sidang)
 with st.expander("Star schema & lineage", icon=":material/schema:"):
     st.markdown("""
 | Table | Grain | Source | Key |

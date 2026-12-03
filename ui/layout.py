@@ -8,6 +8,7 @@ from ui import components as ui
 
 
 def dataset_chip() -> str:
+    """Chip teks 'Historical Dataset | 2022–2024' yang muncul di sudut kanan header halaman."""
     try:
         o = filter_options()
         return f"Historical Dataset | {o['min_date'].year}–{o['max_date'].year}"
@@ -16,11 +17,12 @@ def dataset_chip() -> str:
 
 
 def require_warehouse(page_name: str) -> None:
-    """Hentikan halaman dengan pesan ramah jika star schema belum siap."""
-    ok, msg = warehouse_ready()
+    """Hentikan halaman dengan pesan ramah jika star schema belum siap.
+    Dipanggil di awal setiap halaman yang butuh data DW."""
+    ok, msg = warehouse_ready()         # cek FACT_NOON_REPORT sudah ada dan tidak kosong
     if ok:
         return
-    ui.empty_state(msg)
+    ui.empty_state(msg)                 # tampilkan pesan error ramah
     st.page_link("views/etl_pipeline.py", label="Open the ETL Pipeline page", icon=":material/sync:")
     ui.page_footer(page_name)
-    st.stop()
+    st.stop()                           # hentikan render halaman, pengguna diarahkan ke ETL

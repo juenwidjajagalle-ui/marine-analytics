@@ -16,13 +16,14 @@ from config.settings import get_app_settings, get_db_settings
 from core import schema
 from core.database import make_engine
 
-ALL = "__ALL__"
-SPEED_CHOICES = ("SPEED_OVER_GROUND", "GEN_AVERAGE_SPEED", "AVG_SPEED")
-_TTL = get_app_settings().cache_ttl_seconds
+ALL = "__ALL__"                                 # sentinel: semua vessel / semua voyage
+SPEED_CHOICES = ("SPEED_OVER_GROUND", "GEN_AVERAGE_SPEED", "AVG_SPEED")  # kolom kecepatan yang valid
+_TTL = get_app_settings().cache_ttl_seconds     # TTL cache data (default 600 detik)
 
 
 @st.cache_resource(show_spinner=False)
 def get_engine():
+    """Engine SQLAlchemy ke SQL Server. Di-cache sekali per server Streamlit (tidak per sesi)."""
     return make_engine(get_db_settings())
 
 
@@ -41,30 +42,36 @@ def get_auto_etl():
 
 
 def speed_col() -> str:
-    """Kolom kecepatan operasional (whitelist, aman dipakai di SQL)."""
+    """Kolom kecepatan operasional (SPEED_OVER_GROUND / GEN_AVERAGE_SPEED / AVG_SPEED).
+    Whitelist — aman dipakai langsung di SQL tanpa risiko injection."""
     from config.settings import get_analytics_settings
     c = get_analytics_settings().speed_column.upper()
     return c if c in SPEED_CHOICES else "SPEED_OVER_GROUND"
 
 
 def add_derived(df: pd.DataFrame) -> pd.DataFrame:
-    """Kolom turunan untuk dashboard (bukan bagian rumus anomali)."""
+    """Tambahkan kolom turunan untuk dashboard (bukan bagian dari rumus anomali).
+    - OPERATIONAL_SPEED: alias kolom kecepatan sesuai setting
+    - ME_TOTAL_CONS: MFO + MDO (NULL jika keduanya NULL, bukan 0)"""
     if df.empty:
         return df
     sc = speed_col()
     if sc in df.columns:
-        df["OPERATIONAL_SPEED"] = df[sc]
+        df["OPERATIONAL_SPEED"] = df[sc]        # alias kecepatan agar chart tidak perlu tahu nama kolom asli
     if {"ME_MFO_CONS", "ME_MDO_CONS"} <= set(df.columns):
         both_null = df["ME_MFO_CONS"].isna() & df["ME_MDO_CONS"].isna()
         df["ME_TOTAL_CONS"] = (df["ME_MFO_CONS"].fillna(0) + df["ME_MDO_CONS"].fillna(0)).mask(both_null)
+        # fillna(0) dulu baru mask: jika MFO=5 MDO=NULL → total=5; jika keduanya NULL → NULL
     return df
 
 
 def _dw() -> str:
+    """Nama schema data warehouse dari settings (default: 'dw')."""
     return get_db_settings().dw_schema
 
 
 def _read(sql: str, params: dict | None = None) -> pd.DataFrame:
+    """Eksekusi SQL dan return DataFrame. Log ke konsol bila > 0.5 detik."""
     t0 = time.perf_counter()
     with get_engine().connect() as conn:
         df = pd.read_sql(text(sql), conn, params=params or {})
@@ -77,19 +84,22 @@ def _read(sql: str, params: dict | None = None) -> pd.DataFrame:
 
 @dataclass(frozen=True)
 class Filters:
+    """Filter yang diterapkan pengguna (Vessel / Voyage / Start / End).
+    Disimpan di session_state agar konsisten saat berpindah halaman."""
     vessel: str = ALL
     voyage: str = ALL
     start: dt.date | None = None
     end: dt.date | None = None
 
     def where(self, alias: str = "f") -> tuple[str, dict]:
+        """Bangun klausa WHERE SQL dari filter. Parameter bernama (aman dari injection)."""
         cond, p = [], {}
         if self.start:
             cond.append(f"{alias}.REPORT_DATE >= :start")
             p["start"] = dt.datetime.combine(self.start, dt.time.min)
         if self.end:
             cond.append(f"{alias}.REPORT_DATE < :end")
-            p["end"] = dt.datetime.combine(self.end + dt.timedelta(days=1), dt.time.min)
+            p["end"] = dt.datetime.combine(self.end + dt.timedelta(days=1), dt.time.min)  # end+1 agar inklusif
         if self.vessel != ALL:
             cond.append(f"{alias}.Vessel_Key = :vessel")
             p["vessel"] = self.vessel
@@ -102,6 +112,7 @@ class Filters:
 # ------------------------------------------------------------------ status --
 @st.cache_data(ttl=300, show_spinner="Connecting to the database…")
 def warehouse_ready() -> tuple[bool, str]:
+    """Cek apakah FACT_NOON_REPORT ada dan tidak kosong. Dipanggil di awal setiap halaman."""
     try:
         # Cek keberadaan tabel dulu (SQL Server mengompilasi subquery walau di dalam CASE)
         exists = _read(f"SELECT OBJECT_ID(N'[{_dw()}].[FACT_NOON_REPORT]', N'U') AS oid")
@@ -119,15 +130,16 @@ def warehouse_ready() -> tuple[bool, str]:
 # ----------------------------------------------------------------- options --
 @st.cache_data(ttl=_TTL, show_spinner="Loading filters…")
 def filter_options() -> dict:
+    """Daftar vessel, voyage, dan rentang tanggal untuk filter bar. Di-cache agar tidak query ulang."""
     dw = _dw()
     vessels = _read(f"""
         SELECT v.Vessel_Key, v.NAME FROM [{dw}].[DIM_VESSEL] v
         WHERE EXISTS (SELECT 1 FROM [{dw}].[FACT_NOON_REPORT] f WHERE f.Vessel_Key = v.Vessel_Key)
-        ORDER BY v.NAME""")
+        ORDER BY v.NAME""")                                             # hanya kapal yang punya laporan
     voyages = _read(f"""
         SELECT Voyage_Key, Vessel_Key, Voyage_Label, First_Report_Date, Last_Report_Date, Report_Count
         FROM [{dw}].[DIM_VOYAGE] WHERE Report_Count > 0
-        ORDER BY First_Report_Date DESC""")
+        ORDER BY First_Report_Date DESC""")                             # hanya voyage yang punya laporan
     rng = _read(f"SELECT MIN(REPORT_DATE) AS mn, MAX(REPORT_DATE) AS mx FROM [{dw}].[FACT_NOON_REPORT]")
     mn, mx = rng.iloc[0]["mn"], rng.iloc[0]["mx"]
     return {
@@ -146,11 +158,12 @@ NOON_COLS = [
     "WIND_DIRECTION", "FORCE", "SEA_COND", "AIR_TEMPERATURE", "SEA_TEMPERATURE", "SWELL_HEIGHT",
     "LATITUDE", "LONGITUDE", *schema.EGT_COLS,
     "MEDIAN_EGT", "VALID_CYLINDERS", "MAX_ABS_MODIFIED_Z", "ANOMALY_CYLINDERS", "Anomaly_Status",
-]
+]   # kolom default yang diambil — cukup untuk semua halaman kecuali Data Information
 
 
 @st.cache_data(ttl=_TTL, show_spinner="Loading noon reports…")
 def noon_reports(flt: Filters, all_columns: bool = False) -> pd.DataFrame:
+    """Query utama: FACT_NOON_REPORT JOIN DIM_VESSEL JOIN DIM_VOYAGE sesuai filter."""
     dw = _dw()
     where, p = flt.where("f")
     cols = "f.*" if all_columns else ", ".join(f"f.[{c}]" for c in NOON_COLS)
@@ -169,6 +182,7 @@ def noon_reports(flt: Filters, all_columns: bool = False) -> pd.DataFrame:
 
 @st.cache_data(ttl=_TTL, show_spinner="Loading anomaly results…")
 def cylinder_anomalies(flt: Filters) -> pd.DataFrame:
+    """Ambil semua baris FACT_CYLINDER_ANOMALY (1 baris per laporan × silinder) sesuai filter."""
     dw = _dw()
     where, p = flt.where("c")
     df = _read(f"""
@@ -186,6 +200,7 @@ def cylinder_anomalies(flt: Filters) -> pd.DataFrame:
 
 @st.cache_data(ttl=_TTL, show_spinner=False)
 def cylinder_for_report(noon_report_key: str) -> pd.DataFrame:
+    """Ambil detail anomali semua silinder untuk 1 laporan (dipakai di detail card Thermal page)."""
     return _read(f"""
         SELECT * FROM [{_dw()}].[FACT_CYLINDER_ANOMALY]
         WHERE Noon_Report_Key = :k ORDER BY Cylinder_No""", {"k": noon_report_key})
@@ -194,13 +209,14 @@ def cylinder_for_report(noon_report_key: str) -> pd.DataFrame:
 # ---------------------------------------------------------------- overview --
 @st.cache_data(ttl=_TTL, show_spinner=False)
 def monthly_summary(flt: Filters) -> pd.DataFrame:
+    """Ringkasan per bulan: jumlah laporan, laporan anomali, kecepatan rata-rata, konsumsi BBM."""
     dw = _dw()
     where, p = flt.where("f")
     return _read(f"""
         SELECT d.Year_Month,
                COUNT(*) AS Reports,
                SUM(CASE WHEN f.Anomaly_Status = 'ANOMALY' THEN 1 ELSE 0 END) AS Anomaly_Reports,
-               AVG(NULLIF(f.[{speed_col()}], 0)) AS Avg_Speed,
+               AVG(NULLIF(f.[{speed_col()}], 0)) AS Avg_Speed,       -- kecepatan rata-rata (abaikan 0 = di pelabuhan)
                SUM(ISNULL(f.ME_MFO_CONS, 0) + ISNULL(f.ME_MDO_CONS, 0)) AS ME_Cons
         FROM [{dw}].[FACT_NOON_REPORT] f
         JOIN [{dw}].[DIM_DATE] d ON d.Date_Key = f.Date_Key
@@ -210,6 +226,7 @@ def monthly_summary(flt: Filters) -> pd.DataFrame:
 
 @st.cache_data(ttl=_TTL, show_spinner=False)
 def vessel_summary(flt: Filters) -> pd.DataFrame:
+    """Anomali per kapal dari FACT_CYLINDER_ANOMALY: Anomalies, Calculable, Reports."""
     dw = _dw()
     where, p = flt.where("c")
     return _read(f"""
@@ -249,6 +266,7 @@ def fuel_monthly(vessel: str = ALL) -> pd.DataFrame:
                SUM(CASE WHEN RPM > 0 AND ME_TOTAL > 0 AND ME_TOTAL <= :mx THEN 1 ELSE 0 END) AS Valid_Reports,
                SUM(CASE WHEN RPM > 0 AND ME_TOTAL > :mx THEN 1 ELSE 0 END)       AS Outlier_Reports,
                AVG(CASE WHEN RPM > 0 AND ME_TOTAL > 0 AND ME_TOTAL <= :mx THEN ME_TOTAL END) AS Avg_Cons,
+               -- Avg_Cons = y_t: rata-rata konsumsi BBM per laporan valid (dipakai Holt DES)
                SUM(CASE WHEN RPM > 0 AND ME_TOTAL > 0 AND ME_TOTAL <= :mx THEN ME_TOTAL ELSE 0 END) AS Total_Cons,
                MAX(REPORT_DATE)                                                  AS Last_Report
         FROM x
@@ -258,6 +276,7 @@ def fuel_monthly(vessel: str = ALL) -> pd.DataFrame:
 
 @st.cache_data(ttl=30, show_spinner=False)
 def etl_runs(limit: int = 20) -> pd.DataFrame:
+    """Riwayat N run ETL terakhir dari dw.ETL_RUN_LOG (cache 30 detik)."""
     try:
         return _read(f"SELECT TOP ({int(limit)}) * FROM [{_dw()}].[ETL_RUN_LOG] ORDER BY Run_Id DESC")
     except Exception:  # noqa: BLE001
@@ -265,4 +284,5 @@ def etl_runs(limit: int = 20) -> pd.DataFrame:
 
 
 def clear_caches() -> None:
+    """Hapus semua cache Streamlit — dipanggil setelah ETL selesai agar data terbaru dimuat."""
     st.cache_data.clear()

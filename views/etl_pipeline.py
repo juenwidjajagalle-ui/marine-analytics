@@ -20,6 +20,7 @@ ui.topbar(PAGE)
 ui.page_header("ETL Pipeline", "Extract noon reports from SQL Server, build the star schema and score thermal anomalies",
                f"{DB.database} · schema {DB.dw_schema}")
 
+# Alur ETL divisualisasikan sebagai teks di atas halaman
 st.markdown("""
 <div class="mbi-formula">
 <b>EXTRACT</b> dbo.NOON_REPORT_COPY · dbo.V_Voyages · dbo.vessels &nbsp;→&nbsp;
@@ -33,7 +34,7 @@ st.write("")
 c1, c2 = st.columns([1.3, 1])
 with c1, st.container(border=True):
     ui.card_title("Connection", "From .streamlit/secrets.toml or environment variables")
-    info = masked_connection_info(DB)
+    info = masked_connection_info(DB)                                       # tampilkan koneksi (password disembunyikan)
     st.dataframe(pd.DataFrame(info.items(), columns=["Setting", "Value"]), hide_index=True, width="stretch")
     b1, b2, b3 = st.columns(3)
     if b1.button("Test connection", icon=":material/lan:", width="stretch"):
@@ -45,17 +46,18 @@ with c1, st.container(border=True):
             st.error(f"Connection failed: {exc}")
     if b2.button("Create / verify schema", icon=":material/schema:", width="stretch"):
         try:
-            load.ensure_warehouse(data.get_engine(), DB.dw_schema)
+            load.ensure_warehouse(data.get_engine(), DB.dw_schema)          # buat tabel DW jika belum ada
             data.clear_caches()
             st.success(f"Star schema [{DB.dw_schema}] is ready.")
         except Exception as exc:  # noqa: BLE001
             st.error(f"Failed: {exc}")
     b3.download_button("DDL (.sql)", schema.ddl_script(DB.dw_schema, DB.database).encode("utf-8"),
                        file_name="create_warehouse.sql", mime="text/plain", icon=":material/download:",
-                       width="stretch")
+                       width="stretch")                                     # unduh script SQL buat DW (untuk referensi)
 
 with c2, st.container(border=True):
     ui.card_title("Analysis parameters", "config/settings.py · override in secrets.toml [analytics]")
+    # tabel parameter anomali termal — ditampilkan agar bisa divalidasi saat sidang
     params = pd.DataFrame([
         ("Valid EGT range", f"{AN.egt_valid_min:g}–{AN.egt_valid_max:g} °C"),
         ("Min valid cylinders / report", AN.min_valid_cylinders),
@@ -81,6 +83,7 @@ with st.container(border=True):
     mode = m1.radio("Mode", ["incremental", "full"], horizontal=True, key="etl_mode",
                     format_func=lambda m: "Incremental (recommended daily)" if m == "incremental"
                     else "Full reload (rebuild everything)")
+    # incremental: cepat, hanya baris baru; full: truncate + rebuild semua (untuk pertama kali / fix data)
     try:
         wm = load.get_watermark(data.get_engine(), DB.dw_schema)
     except Exception:  # noqa: BLE001
@@ -89,20 +92,20 @@ with st.container(border=True):
     confirm = True
     if mode == "full":
         confirm = m1.checkbox("I understand a full reload truncates and rebuilds the fact tables.",
-                              key="etl_confirm")
+                              key="etl_confirm")                             # konfirmasi sebelum full reload (merusak data lama)
     run = m2.button("Run ETL", type="primary", icon=":material/play_arrow:", width="stretch",
                     disabled=not confirm)
 
     if run:
-        bar = st.progress(0.0, text="Starting…")
+        bar = st.progress(0.0, text="Starting…")                            # progress bar 0–100%
         with st.status("Running ETL…", expanded=True) as status:
             def progress(msg: str, pct: float) -> None:
                 bar.progress(min(max(pct, 0.0), 1.0), text=msg)
                 st.write(msg)
-            result = run_etl(data.get_engine(), DB, AN, mode=mode, progress=progress)
+            result = run_etl(data.get_engine(), DB, AN, mode=mode, progress=progress)  # jalankan ETL
             state = {"SUCCESS": "complete", "SKIPPED": "complete"}.get(result.status, "error")
             status.update(label=f"ETL {result.status} · {result.duration_s}s", state=state, expanded=False)
-        data.clear_caches()
+        data.clear_caches()                                                 # hapus cache agar dashboard reload data terbaru
         st.session_state["last_etl"] = result
 
     result = st.session_state.get("last_etl")
@@ -113,13 +116,15 @@ with st.container(border=True):
             st.warning(result.message)
         else:
             st.error(result.message)
+        # metrik ringkasan hasil ETL
         r1, r2, r3, r4, r5 = st.columns(5)
         r1.metric("Rows extracted", f"{result.rows_extracted:,}")
         r2.metric("Reports loaded", f"{result.rows_loaded:,}")
-        r3.metric("Old versions replaced", f"{result.rows_removed:,}")
-        r4.metric("Cylinder rows scored", f"{result.cylinder_rows:,}")
+        r3.metric("Old versions replaced", f"{result.rows_removed:,}")     # baris yang dihapus lalu diganti (incremental)
+        r4.metric("Cylinder rows scored", f"{result.cylinder_rows:,}")     # baris FACT_CYLINDER_ANOMALY
         r5.metric("Anomalies", f"{result.anomalies:,}")
         if result.dq:
+            # laporan kualitas data: berapa nilai yang dibersihkan/dibuang selama transform
             dq = {k: v for k, v in result.dq.items() if k != "max_change_ts"}
             labels = {
                 "rows_extracted": "Rows extracted from source",
@@ -149,6 +154,7 @@ with st.container(border=True):
         st.info("Auto ETL is disabled. Enable it in .streamlit/secrets.toml → `[auto_etl] enabled = true`, "
                 "then restart Streamlit.")
     else:
+        # status auto ETL watcher (thread latar belakang)
         a1, a2, a3, a4 = st.columns(4)
         a1.metric("Status", "Error" if watcher.last_error else ("Running" if watcher.running else "Stopped"))
         a2.metric("Check interval", f"{watcher.interval} s")
@@ -163,7 +169,7 @@ with st.container(border=True):
         if st.button("Check for new data now", icon=":material/refresh:"):
             with st.spinner("Checking NOON_REPORT_COPY…"):
                 before = watcher.data_version
-                chk = watcher.tick()
+                chk = watcher.tick()                                        # satu kali pengecekan manual
             if chk is None:
                 st.error(f"Check failed: {watcher.last_error}")
             elif chk.watermark is None:
@@ -185,7 +191,7 @@ with st.container(border=True):
 st.write("")
 with st.container(border=True):
     ui.card_title("Run history", f"[{DB.dw_schema}].[ETL_RUN_LOG] · latest 20")
-    runs = data.etl_runs(20)
+    runs = data.etl_runs(20)                                                # riwayat 20 run terakhir dari ETL_RUN_LOG
     if runs.empty:
         st.caption("No runs recorded yet.")
     else:
@@ -195,6 +201,7 @@ with st.container(border=True):
                          "Finished_At": st.column_config.DatetimeColumn(format="YYYY-MM-DD HH:mm:ss"),
                      })
 
+# cara jadwalkan ETL tanpa browser (untuk presentasi/thesis)
 st.caption("Schedule it daily without the browser: `python -m scripts.run_etl --mode incremental` "
            "(Windows Task Scheduler). See README.md.")
 ui.page_footer(PAGE)

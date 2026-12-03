@@ -181,29 +181,34 @@ def compute_thermal(df: pd.DataFrame, params: ThermalParams) -> tuple[pd.DataFra
     long.loc[idx, "MAD"] = mad_all
 
     # ----- Modified Z-Score & status -----
-    d = long["CYLINDER_DEVIATION"].to_numpy()
-    bmed = long["BASELINE_MEDIAN_DEV"].to_numpy()
-    mad = long["MAD"].to_numpy()
-    nb = long["BASELINE_N"].to_numpy()
-    egt_ok = np.isfinite(long["EGT"].to_numpy())
-    rpm_ok = long["_rpm_ok"].to_numpy(dtype=bool)
-    med_ok = np.isfinite(long["MEDIAN_EGT"].to_numpy())
-    base_ok = nb >= params.min_baseline_obs
-    mad_ok = np.isfinite(mad) & (mad > MAD_EPS)
-    can = egt_ok & rpm_ok & med_ok & base_ok & mad_ok
+    d    = long["CYLINDER_DEVIATION"].to_numpy()   # D_i = EGT_i - Median(EGT) dalam 1 laporan
+    bmed = long["BASELINE_MEDIAN_DEV"].to_numpy()  # Median(B) = median deviasi historis silinder ini
+    mad  = long["MAD"].to_numpy()                  # MAD = Median(|B - Median(B)|), ukuran sebaran baseline
+    nb   = long["BASELINE_N"].to_numpy()           # jumlah data historis yang tersedia
+
+    # syarat agar MZ bisa dihitung (semua harus True → can = True)
+    egt_ok  = np.isfinite(long["EGT"].to_numpy())          # EGT tidak kosong/NaN
+    rpm_ok  = long["_rpm_ok"].to_numpy(dtype=bool)         # RPM > 0 (mesin nyala)
+    med_ok  = np.isfinite(long["MEDIAN_EGT"].to_numpy())   # cukup silinder valid (≥4) untuk median
+    base_ok = nb >= params.min_baseline_obs                 # baseline cukup panjang (≥20 data)
+    mad_ok  = np.isfinite(mad) & (mad > MAD_EPS)           # MAD > 0 (baseline tidak flat sempurna)
+    can     = egt_ok & rpm_ok & med_ok & base_ok & mad_ok  # True = semua syarat terpenuhi, bisa hitung MZ
 
     with np.errstate(divide="ignore", invalid="ignore"):
         z = np.where(can, params.z_constant * (d - bmed) / mad, np.nan)
+        # MZ = 0.6745 × (D - Median(B)) / MAD  — NaN kalau syarat tidak terpenuhi
 
     status = np.where(~can, NOT_VALID, np.where(np.abs(z) > params.z_threshold, ANOMALY, NORMAL))
+    # kalau can=False → DATA_NOT_VALID; kalau |MZ| > 3.5 → ANOMALY; sisanya → NORMAL
     reason = np.select(
         [~egt_ok, ~rpm_ok, ~med_ok, ~base_ok, ~mad_ok],
         [REASON_MISSING_EGT, REASON_NO_RPM, REASON_FEW_CYL, REASON_FEW_BASE, REASON_MAD_ZERO],
         default=REASON_OK,
-    )
+    )  # alasan spesifik kenapa DATA_NOT_VALID (urutan prioritas: EGT → RPM → silinder → baseline → MAD)
+
     long["MODIFIED_Z_SCORE"] = z
-    long["ANOMALY_STATUS"] = status
-    long["STATUS_REASON"] = reason
+    long["ANOMALY_STATUS"]   = status
+    long["STATUS_REASON"]    = reason
 
     # ----- silinder yang tidak terpasang tidak ikut dilaporkan -----
     # Silinder dianggap "tidak terpasang" pada sebuah kapal jika di SELURUH histori kapal itu
